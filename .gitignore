@@ -1,0 +1,11 @@
+.env
+venv/
+.venv/
+env/
+__pycache__/
+*.pyc
+data/
+*.db
+RAG/vector_stores/
+.vscode/
+.idea/

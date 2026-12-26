@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Shop Assistant</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='customer.css') }}">
+<style>
+  html, body { height: 100%; }
+  body { margin: 0; background: #f2f4f7; font-family: Arial, sans-serif; display: flex; flex-direction: column; }
+  nav { background: #1f3b57; color: #fff; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+  nav a { color: #fff; margin-left: 14px; text-decoration: none; }
+  nav .who { opacity: 0.85; font-size: 14px; }
+
+  .wrap { flex: 1; display: flex; flex-direction: column; width: 100%; max-width: 860px; margin: 0 auto; padding: 12px; min-height: 0; }
+
+  #quick { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  #quick button { width: auto; background: #fff; color: #1f3b57; border: 1px solid #1f3b57; padding: 7px 12px; border-radius: 16px; font-size: 14px; cursor: pointer; }
+  #quick button:hover { background: #e8f1fb; }
+  #quick button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  #log { flex: 1; min-height: 280px; overflow-y: auto; background: #fff; border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+  .msg { max-width: 82%; padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; line-height: 1.45; font-size: 15px; word-wrap: break-word; }
+  .user { align-self: flex-end; background: #2d7ff9; color: #fff; border-bottom-right-radius: 3px; }
+  .bot { align-self: flex-start; background: #f0f2f5; color: #222; border-bottom-left-radius: 3px; }
+  .typing { font-style: italic; color: #667; background: transparent; padding-left: 4px; }
+  .error { align-self: center; background: #fdecea; color: #8a1c12; font-size: 14px; border-radius: 8px; max-width: 90%; text-align: center; }
+
+  .details { background: #fff; border: 1px solid #d6dde6; }
+  .details label { display: block; font-size: 13px; color: #445; margin-top: 6px; }
+  .details input { width: 100%; padding: 9px; margin: 3px 0 4px; border: 1px solid #bbb; border-radius: 6px; font-size: 16px; }
+  .details button { width: 100%; background: #1f3b57; color: #fff; border: none; padding: 10px; border-radius: 6px; margin-top: 8px; cursor: pointer; font-size: 15px; }
+  .details button:disabled { opacity: 0.6; }
+
+  #form { display: flex; gap: 8px; margin-top: 10px; }
+  #text { flex: 1; min-width: 0; padding: 12px; border: 1px solid #ccc; border-radius: 10px; font-size: 16px; }
+  #send { width: auto; background: #1f3b57; color: #fff; border: none; padding: 0 20px; border-radius: 10px; font-size: 15px; cursor: pointer; }
+  #send:disabled, #text:disabled { opacity: 0.6; cursor: not-allowed; }
+
+  @media (max-width: 600px) {
+    nav a { margin-left: 10px; font-size: 14px; }
+    .msg { max-width: 92%; }
+    #log { min-height: 240px; }
+    #send { padding: 0 14px; }
+  }
+</style>
+</head>
+<body data-next="{{ next_action or '' }}">
+<nav>
+  <strong>Shop Assistant</strong>
+  <span>
+    <span class="who">{{ name or "Guest" }}</span>
+    <a href="{{ url_for('chat_page') }}">Chat</a>
+    <a href="{{ url_for('orders_page') }}">Mere orders</a>
+    <a href="{{ url_for('logout') }}">Logout</a>
+  </span>
+</nav>
+
+<div class="wrap">
+  <div id="quick">
+    <button type="button" data-msg="Mera cart dikhao">Mera cart</button>
+    <button type="button" data-msg="Mere orders dikhao">Mere orders</button>
+    <button type="button" data-msg="Products dikhao">Products</button>
+    <button type="button" data-msg="Return policy kya hai?">Return policy</button>
+  </div>
+
+  <div id="log"></div>
+
+  <form id="form" autocomplete="off">
+    <input id="text" type="text" required placeholder="Apna sawal likhein (English ya Roman Urdu)">
+    <button id="send" type="submit">Bhejein</button>
+  </form>
+</div>
+
+<script>
+const NEXT_ACTION = document.body.dataset.next || "";
+
+window.addEventListener("error", (e) => {
+  const box = document.getElementById("log");
+  if (!box) return;
+  const d = document.createElement("div");
+  d.className = "msg error";
+  d.textContent = "Script error: " + e.message;
+  box.appendChild(d);
+});
+const log = document.getElementById("log");
+const form = document.getElementById("form");
+const input = document.getElementById("text");
+const sendBtn = document.getElementById("send");
+const quick = document.getElementById("quick");
+let pendingMessage = null;
+let busy = false;
+
+const ERRORS = {
+  401: "Session khatam ho gaya. Page refresh karke dobara koshish karein.",
+  429: "Bahut zyada messages aa gaye hain. Thori der baad dobara koshish karein.",
+  500: "Kuch masla hua. Thori der baad dobara koshish karein.",
+};
+
+function scrollDown() {
+  log.scrollTop = log.scrollHeight;
+}
+
+function add(kind, text) {
+  const div = document.createElement("div");
+  div.className = "msg " + kind;
+  div.textContent = text;
+  log.appendChild(div);
+  scrollDown();
+}
+
+function showTyping(on) {
+  let el = document.getElementById("typing");
+  if (on && !el) {
+    el = document.createElement("div");
+    el.id = "typing";
+    el.className = "msg bot typing";
+    el.textContent = "AI soch raha hai...";
+    log.appendChild(el);
+  } else if (!on && el) {
+    el.remove();
+  }
+  scrollDown();
+}
+
+function setBusy(on) {
+  busy = on;
+  sendBtn.disabled = on;
+  input.disabled = on;
+  quick.querySelectorAll("button").forEach((b) => (b.disabled = on));
+}
+
+function showDetailsForm(message) {
+  pendingMessage = message;
+  const box = document.createElement("div");
+  box.className = "msg bot details";
+  const title = document.createElement("div");
+  title.textContent = "Aage barhne ke liye details dein:";
+  box.appendChild(title);
+
+  const inputs = {};
+  [["name", "Name"], ["email", "Email"], ["phone", "Phone"], ["address", "Address"]].forEach(([key, label]) => {
+    const l = document.createElement("label");
+    l.textContent = label;
+    const i = document.createElement("input");
+    i.name = key;
+    i.required = true;
+    inputs[key] = i;
+    l.appendChild(i);
+    box.appendChild(l);
+  });
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = "Save and Move next";
+  box.appendChild(btn);
+  log.appendChild(box);
+  scrollDown();
+
+  btn.addEventListener("click", async () => {
+    const payload = {};
+    for (const k in inputs) payload[k] = inputs[k].value.trim();
+    if (Object.values(payload).some((v) => !v)) {
+      add("error", "Sab fields bharein.");
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const res = await fetch("/api/identify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        add("error", data.error || "Details save nahi ho sakin.");
+        btn.disabled = false;
+        return;
+      }
+      box.remove();
+      add("bot", data.returning
+        ? "Welcome back, " + data.name + "!"
+        : "Shukriya " + data.name + ", aap ka account ban gaya.");
+      const again = pendingMessage;
+      pendingMessage = null;
+      if (again) await sendMessage(again, false);
+    } catch (err) {
+      add("error", "Internet ya server se rabta nahi ho saka.");
+      btn.disabled = false;
+    }
+  });
+}
+
+async function sendMessage(text, showUser = true) {
+  if (busy) return;
+  if (showUser) add("user", text);
+  setBusy(true);
+  showTyping(true);
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: text }),
+    });
+    const data = await res.json().catch(() => ({}));
+    showTyping(false);
+    if (!res.ok) {
+      add("error", data.error || ERRORS[res.status] || ERRORS[500]);
+      return;
+    }
+    add("bot", data.reply);
+    if (data.need_details) showDetailsForm(text);
+  } catch (err) {
+    showTyping(false);
+    add("error", "Internet ya server se rabta nahi ho saka. Connection check karein.");
+  } finally {
+    setBusy(false);
+    input.focus();
+  }
+}
+
+quick.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-msg]");
+  if (btn) sendMessage(btn.dataset.msg);
+});
+
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  sendMessage(text);
+});
+
+add("bot", "Assalam o alaikum! Aap products dekh sakti hain aur policy poochh sakti hain. Cart ya order ke liye hum aap ki details maangenge.");
+
+if (NEXT_ACTION === "orders") {
+  sendMessage("Mere orders dikhao");
+}
+</script>
+</body>
+</html>
